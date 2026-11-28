@@ -210,7 +210,9 @@ final class ThesisEditorController: UIViewController {
     }
 
     private var exitRows: [ExitRow] {
-        guard exitGoal != nil else { return [.goal, .why] }
+        guard let exitGoal else { return [.goal, .why] }
+        //Nothing to sell gradually toward, so no "Why sell gradually?" either.
+        if exitGoal == .longTerm { return [.goal] }
         return exitNoDate ? [.goal, .why] : [.goal, .targetMonth, .monthsBefore, .why]
     }
 
@@ -218,7 +220,7 @@ final class ThesisEditorController: UIViewController {
         tableView.reloadSections(IndexSet(integer: Section.exitPlan.rawValue), with: .automatic)
     }
 
-    ///None, the four goals, and "Other, no date".
+    ///None, Long term, the four goals, and "Other, no date".
     private func goalButton() -> UIButton {
         let button = UIButton(type: .system)
         var configuration = UIButton.Configuration.gray()
@@ -326,6 +328,12 @@ extension ThesisEditorController: UITableViewDataSource, UITableViewDelegate {
                 return "If this money is for something, pick it and when. The app reminds you to sell gradually; it never sells anything."
             }
             switch plan.phase() {
+            case .longTerm:
+                let day = thesis?.startDate ?? start?.date
+                //"13 Nov": the day of the year the thesis started.
+                let when = day.map { " on \(StockHealthFormat.day($0).split(separator: " ").prefix(2).joined(separator: " "))" } ?? ""
+                return "No date to sell and no selling reminders. Once a year\(when), the app asks whether your reason still holds. "
+                    + "What would make you look again keeps working."
             case .noDate: return "No date, so no reminders."
             case .before: return "\(plan.countdown). A reminder twice a year until then, then each month while you sell."
             case .selling, .past: return "\(plan.countdown)."

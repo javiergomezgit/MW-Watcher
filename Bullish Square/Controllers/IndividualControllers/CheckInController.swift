@@ -98,7 +98,10 @@ final class CheckInController: UIViewController {
         if !thesis.note.isEmpty { why += "\n\u{201C}\(thesis.note)\u{201D}" }
         stack.addArrangedSubview(label(why, style: .body, color: .label))
 
-        let question = label("Has the business changed, or just the price?", style: .title3, color: .label)
+        //A yearly review alone is about the reason, not the price (BS-333).
+        let reviewOnly = checkIn.conditions.allSatisfy { $0.kind == .yearlyReview }
+        let question = label(reviewOnly ? "Is that reason still true?" : "Has the business changed, or just the price?",
+                             style: .title3, color: .label)
         question.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: 20, weight: .bold))
         question.accessibilityTraits = .header
         stack.addArrangedSubview(question)
@@ -195,6 +198,10 @@ extension CheckIn.Condition {
             guard let drop, let reference else { return "\(symbol) closed below its high since you started watching." }
             return "\(symbol) closed \(StockHealthFormat.unsignedPercent(drop, digits: 0)) below its high since you started watching "
                 + "(\(priceText(reference.value)) on \(StockHealthFormat.day(reference.date)))."
+        case .yearlyReview:
+            let years = max(1, (Int(date.prefix(4)) ?? 0) - (Int(reference?.date.prefix(4) ?? "") ?? 0))
+            let since = reference.map { " (since \(StockHealthFormat.day($0.date)))" } ?? ""
+            return "\(symbol) has been in your long-term plan for \(years == 1 ? "a year" : "\(years) years")\(since)."
         }
     }
 
@@ -204,6 +211,7 @@ extension CheckIn.Condition {
         case .trendBreak: return "Trend break"
         case .belowStart: return drop.map { "\(StockHealthFormat.unsignedPercent($0, digits: 0)) below your start" } ?? "Below your start"
         case .belowHigh: return drop.map { "\(StockHealthFormat.unsignedPercent($0, digits: 0)) below the high since" } ?? "Below the high since"
+        case .yearlyReview: return "Yearly review"
         }
     }
 }

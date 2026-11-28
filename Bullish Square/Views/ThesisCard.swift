@@ -151,8 +151,10 @@ final class ThesisCard: UIView {
             let title = plan.targetText.map { "\(plan.goal.title) · \($0)" } ?? plan.goal.title
             let selling: Bool
             if case .selling = plan.phase() { selling = true } else { selling = false }
+            //Long term: when the next yearly review comes (BS-333).
+            let detail = thesis.nextYearlyReview().map { "No date to sell · next yearly review \(StockHealthFormat.day($0))" } ?? plan.countdown
             rowsStack.addArrangedSubview(row(symbol: plan.goal.symbolName, tint: .secondaryLabel,
-                                             text: attributed("Exit plan: " + title, detail: plan.countdown,
+                                             text: attributed("Exit plan: " + title, detail: detail,
                                                               detailColor: selling ? .label : .secondaryLabel)))
         }
 
