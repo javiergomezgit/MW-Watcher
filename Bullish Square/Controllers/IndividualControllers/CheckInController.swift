@@ -98,9 +98,10 @@ final class CheckInController: UIViewController {
         if !thesis.note.isEmpty { why += "\n\u{201C}\(thesis.note)\u{201D}" }
         stack.addArrangedSubview(label(why, style: .body, color: .label))
 
-        //A yearly review alone is about the reason, not the price (BS-333).
-        let reviewOnly = checkIn.conditions.allSatisfy { $0.kind == .yearlyReview }
-        let question = label(reviewOnly ? "Is that reason still true?" : "Has the business changed, or just the price?",
+        //The person's own plan alone (a yearly review, BS-333, or a short-term level, BS-334) is
+        //about the reason, not the business against the price.
+        let planOnly = checkIn.conditions.allSatisfy { $0.kind.isPlan }
+        let question = label(planOnly ? "Is that reason still true?" : "Has the business changed, or just the price?",
                              style: .title3, color: .label)
         question.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: 20, weight: .bold))
         question.accessibilityTraits = .header
@@ -202,6 +203,14 @@ extension CheckIn.Condition {
             let years = max(1, (Int(date.prefix(4)) ?? 0) - (Int(reference?.date.prefix(4) ?? "") ?? 0))
             let since = reference.map { " (since \(StockHealthFormat.day($0.date)))" } ?? ""
             return "\(symbol) has been in your long-term plan for \(years == 1 ? "a year" : "\(years) years")\(since)."
+        case .targetReached:
+            guard let reference else { return "\(symbol) reached the target in your short-term plan." }
+            return "\(symbol) closed at \(priceText(close)), at or above your target of \(priceText(reference.value))."
+        case .floorReached:
+            guard let reference else { return "\(symbol) reached the floor in your short-term plan." }
+            return "\(symbol) closed at \(priceText(close)), at or below your floor of \(priceText(reference.value))."
+        case .deadline:
+            return "Your deadline for \(symbol) came on \(StockHealthFormat.day(date))."
         }
     }
 
@@ -212,6 +221,9 @@ extension CheckIn.Condition {
         case .belowStart: return drop.map { "\(StockHealthFormat.unsignedPercent($0, digits: 0)) below your start" } ?? "Below your start"
         case .belowHigh: return drop.map { "\(StockHealthFormat.unsignedPercent($0, digits: 0)) below the high since" } ?? "Below the high since"
         case .yearlyReview: return "Yearly review"
+        case .targetReached: return "Target reached"
+        case .floorReached: return "Floor reached"
+        case .deadline: return "Deadline came"
         }
     }
 }

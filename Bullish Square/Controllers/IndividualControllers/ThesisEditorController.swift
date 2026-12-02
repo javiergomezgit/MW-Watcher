@@ -19,9 +19,11 @@ final class ThesisEditorController: UIViewController {
         case reason, note, reconsider, exitPlan
     }
 
-    ///The exit plan's rows (BS-320): only the goal until one is chosen.
+    ///The exit plan's rows (BS-320): only the goal until one is chosen. The short-term plan
+    ///(BS-334) has its own target, floor and deadline instead of a month.
     private enum ExitRow {
         case goal, targetMonth, monthsBefore, why
+        case targetPrice, floorPrice, deadline, deadlineDate, whyAdvance
     }
 
     private enum ReconsiderRow: Int, CaseIterable {
@@ -45,8 +47,18 @@ final class ThesisEditorController: UIViewController {
     private var exitNoDate: Bool
     private var exitTargetMonth: String
     private var exitMonthsBefore: Int
+    ///The short-term plan's levels, the person's own; nil when left empty.
+    private var exitTargetPrice: Double?
+    private var exitFloorPrice: Double?
+    private var exitDeadlineOn: Bool
+    ///"yyyy-MM-dd"; used only while `exitDeadlineOn`.
+    private var exitDeadline: String
+    ///While a price field has the keyboard, the exit section isn't reloaded under it.
+    private var editingPrice = false
     ///The starting close for a new thesis, from health; nil until it answers, or if it can't.
     private var start: (date: String, price: Double?)?
+    ///The last settled close, for the short-term plan's checks; nil until health answers.
+    private var lastClose: (date: String, price: Double)?
     private var isNew: Bool { thesis == nil }
 
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
@@ -68,6 +80,11 @@ final class ThesisEditorController: UIViewController {
         //Two years out until the person picks a month.
         exitTargetMonth = thesis?.exitPlan?.targetMonth ?? ExitPlan.month(of: Date().addingTimeInterval(2 * 365 * 86_400))
         exitMonthsBefore = thesis?.exitPlan?.monthsBefore ?? ExitPlan.defaultMonthsBefore
+        exitTargetPrice = thesis?.exitPlan?.targetPrice
+        exitFloorPrice = thesis?.exitPlan?.floorPrice
+        exitDeadlineOn = thesis?.exitPlan?.deadline != nil
+        //Three months out until the person picks a day.
+        exitDeadline = thesis?.exitPlan?.deadline ?? Self.localDay(of: Date().addingTimeInterval(91 * 86_400))
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -113,7 +130,7 @@ final class ThesisEditorController: UIViewController {
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
 
-        if isNew { loadStart() }
+        loadHealth()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -124,21 +141,37 @@ final class ThesisEditorController: UIViewController {
 
     // MARK: - Starting point
 
-    ///The last settled close, so "since you started watching" compares closes with closes.
-    ///Without it the thesis still saves, dated today, and the card asks the server for the
-    ///close of that day.
-    private func loadStart() {
+    ///The last settled close. A new thesis starts from it, so "since you started watching"
+    ///compares closes with closes; without it the thesis still saves, dated today, and the card
+    ///asks the server for the close of that day. The short-term plan checks its levels against
+    ///it (BS-334), and saves without the check when it can't be had.
+    private func loadHealth() {
         StockAPI.shared.getStockHealth(ticker: ticker) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if case .success(let answer) = result, let health = answer.health {
-                    self.start = (health.asOf, health.close)
-                } else {
+                    if self.isNew { self.start = (health.asOf, health.close) }
+                    self.lastClose = (health.asOf, health.close)
+                } else if self.isNew {
                     self.start = (Self.newYorkToday(), nil)
                 }
                 self.tableView.reloadSections(IndexSet(integer: Section.reconsider.rawValue), with: .none)
+                if self.exitGoal == .shortTerm && !self.editingPrice { self.reloadExitPlan(animated: false) }
             }
         }
+    }
+
+    ///"2027-03-15" for the day a date falls on where the person is, as the date picker shows it.
+    private static func localDay(of date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 1, parts.day ?? 1)
+    }
+
+    ///Noon where the person is on a "yyyy-MM-dd" day, for the date picker.
+    private static func localDate(ofDay day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12))
     }
 
     private static func newYorkToday() -> String {
@@ -173,6 +206,10 @@ final class ThesisEditorController: UIViewController {
     @objc private func saveTapped() {
         guard let reason else { return }
         view.endEditing(true)
+        if let problem = shortTermProblem() {
+            Utilities.showAlert(on: self, title: problem.title, message: problem.message)
+            return
+        }
         var updated: Thesis
         if let thesis {
             updated = thesis
@@ -206,18 +243,116 @@ final class ThesisEditorController: UIViewController {
 
     ///What the sheet would save, from its controls.
     private var exitPlan: ExitPlan? {
-        exitGoal.map { ExitPlan(goal: $0, targetMonth: exitNoDate ? nil : exitTargetMonth, monthsBefore: exitMonthsBefore) }
+        guard let exitGoal else { return nil }
+        if exitGoal == .shortTerm {
+            return ExitPlan(goal: .shortTerm, targetMonth: nil, monthsBefore: ExitPlan.defaultMonthsBefore,
+                            targetPrice: exitTargetPrice, floorPrice: exitFloorPrice,
+                            deadline: exitDeadlineOn ? exitDeadline : nil)
+        }
+        return ExitPlan(goal: exitGoal, targetMonth: exitNoDate ? nil : exitTargetMonth, monthsBefore: exitMonthsBefore)
     }
 
     private var exitRows: [ExitRow] {
         guard let exitGoal else { return [.goal, .why] }
         //Nothing to sell gradually toward, so no "Why sell gradually?" either.
         if exitGoal == .longTerm { return [.goal] }
+        if exitGoal == .shortTerm {
+            return [.goal, .targetPrice, .floorPrice, .deadline] + (exitDeadlineOn ? [.deadlineDate] : []) + [.whyAdvance]
+        }
         return exitNoDate ? [.goal, .why] : [.goal, .targetMonth, .monthsBefore, .why]
     }
 
-    private func reloadExitPlan() {
-        tableView.reloadSections(IndexSet(integer: Section.exitPlan.rawValue), with: .automatic)
+    private func reloadExitPlan(animated: Bool = true) {
+        tableView.reloadSections(IndexSet(integer: Section.exitPlan.rawValue), with: animated ? .automatic : .none)
+    }
+
+    ///Why the short-term plan can't be saved as it is; nil when it can, or isn't chosen. A level
+    ///the close has already passed would ask right away, so a new or moved one is checked
+    ///against the last close; one kept from before is left alone even if the price reached it.
+    private func shortTermProblem() -> (title: String, message: String)? {
+        guard exitGoal == .shortTerm else { return nil }
+        if exitTargetPrice == nil && exitFloorPrice == nil && !exitDeadlineOn {
+            return ("Nothing to Check", "A short-term plan needs a target price, a floor price or a deadline.")
+        }
+        if let target = exitTargetPrice, let floor = exitFloorPrice, target <= floor {
+            return ("Check the Prices", "The target needs to be above the floor.")
+        }
+        let saved = thesis?.exitPlan?.goal == .shortTerm ? thesis?.exitPlan : nil
+        if let close = lastClose?.price, close > 0 {
+            if let target = exitTargetPrice, target != saved?.targetPrice, target <= close {
+                return ("Check the Target", "The last close was \(Self.priceText(close)), already at or above \(Self.priceText(target)). "
+                        + "The target is checked against closes from now on, so it needs to be above the last close.")
+            }
+            if let floor = exitFloorPrice, floor != saved?.floorPrice, floor >= close {
+                return ("Check the Floor", "The last close was \(Self.priceText(close)), already at or below \(Self.priceText(floor)). "
+                        + "The floor is checked against closes from now on, so it needs to be below the last close.")
+            }
+        }
+        return nil
+    }
+
+    ///A price field for the target or floor: the person types their own number, the app never
+    ///fills one in. Empty is no level.
+    private func priceField(value: Double?, label: String, set: @escaping (Double?) -> Void) -> UITextField {
+        let field = UITextField(frame: CGRect(x: 0, y: 0, width: 120, height: 34))
+        field.borderStyle = .roundedRect
+        field.keyboardType = .decimalPad
+        field.textAlignment = .right
+        field.placeholder = "None"
+        field.font = UIFont.preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.accessibilityLabel = label
+        field.text = value.map { Self.decimalFormatter.string(from: NSNumber(value: $0)) ?? "" }
+        let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        toolbar.items = [UIBarButtonItem(systemItem: .flexibleSpace),
+                         UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.view.endEditing(true) })]
+        toolbar.sizeToFit()
+        field.inputAccessoryView = toolbar
+        field.addAction(UIAction { [weak self] _ in self?.editingPrice = true }, for: .editingDidBegin)
+        field.addAction(UIAction { action in
+            let text = (action.sender as? UITextField)?.text?.trimmingCharacters(in: .whitespaces) ?? ""
+            set((Self.decimalFormatter.number(from: text)?.doubleValue).flatMap { $0 > 0 ? $0 : nil })
+        }, for: .editingChanged)
+        //Reloaded on the next turn, so moving straight to the other price field keeps the keyboard.
+        field.addAction(UIAction { [weak self] _ in
+            self?.editingPrice = false
+            DispatchQueue.main.async {
+                guard let self, !self.editingPrice else { return }
+                self.reloadExitPlan(animated: false)
+            }
+        }, for: .editingDidEnd)
+        return field
+    }
+
+    ///The person's own decimal separator, both ways.
+    private static let decimalFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        formatter.maximumFractionDigits = 4
+        return formatter
+    }()
+
+    ///"12% above the last close", or nothing until health answers.
+    private func distanceText(to level: Double?) -> String? {
+        guard let level, let close = lastClose?.price, close > 0 else { return nil }
+        let change = level / close - 1
+        if abs(change) < 0.0005 { return "At the last close" }
+        return "\(StockHealthFormat.unsignedPercent(abs(change), digits: 0)) \(change > 0 ? "above" : "below") the last close"
+    }
+
+    ///The deadline's day; tomorrow at the earliest, since today's close may already be in.
+    private func deadlinePicker() -> UIDatePicker {
+        let picker = UIDatePicker()
+        picker.datePickerMode = .date
+        picker.preferredDatePickerStyle = .compact
+        picker.minimumDate = Date().addingTimeInterval(86_400)
+        picker.date = Self.localDate(ofDay: exitDeadline) ?? Date().addingTimeInterval(91 * 86_400)
+        picker.addAction(UIAction { [weak self] action in
+            guard let picker = action.sender as? UIDatePicker else { return }
+            self?.exitDeadline = Self.localDay(of: picker.date)
+        }, for: .valueChanged)
+        return picker
     }
 
     ///None, Long term, the four goals, and "Other, no date".
@@ -334,6 +469,11 @@ extension ThesisEditorController: UITableViewDataSource, UITableViewDelegate {
                 let when = day.map { " on \(StockHealthFormat.day($0).split(separator: " ").prefix(2).joined(separator: " "))" } ?? ""
                 return "No date to sell and no selling reminders. Once a year\(when), the app asks whether your reason still holds. "
                     + "What would make you look again keeps working."
+            case .shortTerm:
+                let close = lastClose.map { " Last close \(Self.priceText($0.price)) on \(StockHealthFormat.day($0.date))." } ?? ""
+                return "Your own numbers, picked now. After each close the app checks them; when one is reached, or the "
+                    + "deadline comes first, it asks whether your reason still holds. It never suggests the numbers and "
+                    + "never sells anything.\(close)"
             case .noDate: return "No date, so no reminders."
             case .before: return "\(plan.countdown). A reminder twice a year until then, then each month while you sell."
             case .selling, .past: return "\(plan.countdown)."
@@ -439,6 +579,43 @@ extension ThesisEditorController: UITableViewDataSource, UITableViewDelegate {
                 content.textProperties.color = .tintColor
                 content.image = UIImage(systemName: "info.circle")
                 cell.selectionStyle = .default
+            case .targetPrice:
+                content = UIListContentConfiguration.subtitleCell()
+                content.text = "Target price"
+                content.secondaryText = distanceText(to: exitTargetPrice) ?? "A close at or above it"
+                content.secondaryTextProperties.color = .secondaryLabel
+                content.image = UIImage(systemName: "arrow.up.to.line")
+                cell.accessoryView = priceField(value: exitTargetPrice, label: "Target price") { [weak self] in self?.exitTargetPrice = $0 }
+            case .floorPrice:
+                content = UIListContentConfiguration.subtitleCell()
+                content.text = "Floor price"
+                content.secondaryText = distanceText(to: exitFloorPrice) ?? "A close at or below it"
+                content.secondaryTextProperties.color = .secondaryLabel
+                content.image = UIImage(systemName: "arrow.down.to.line")
+                cell.accessoryView = priceField(value: exitFloorPrice, label: "Floor price") { [weak self] in self?.exitFloorPrice = $0 }
+            case .deadline:
+                content = UIListContentConfiguration.subtitleCell()
+                content.text = "Deadline"
+                content.secondaryText = "The day to look again if neither price has come"
+                content.secondaryTextProperties.color = .secondaryLabel
+                content.secondaryTextProperties.numberOfLines = 0
+                content.image = UIImage(systemName: "calendar")
+                let toggle = UISwitch()
+                toggle.isOn = exitDeadlineOn
+                toggle.accessibilityLabel = "Deadline"
+                toggle.addAction(UIAction { [weak self] action in
+                    self?.exitDeadlineOn = (action.sender as? UISwitch)?.isOn ?? false
+                    self?.reloadExitPlan()
+                }, for: .valueChanged)
+                cell.accessoryView = toggle
+            case .deadlineDate:
+                content.text = "Day"
+                cell.accessoryView = deadlinePicker()
+            case .whyAdvance:
+                content.text = "Why decide in advance?"
+                content.textProperties.color = .tintColor
+                content.image = UIImage(systemName: "info.circle")
+                cell.selectionStyle = .default
             }
             cell.contentConfiguration = content
             return cell
@@ -449,6 +626,10 @@ extension ThesisEditorController: UITableViewDataSource, UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         if Section(rawValue: indexPath.section) == .exitPlan, indexPath.row < exitRows.count, exitRows[indexPath.row] == .why {
             present(GradualExitController().embedded(), animated: true)
+            return
+        }
+        if Section(rawValue: indexPath.section) == .exitPlan, indexPath.row < exitRows.count, exitRows[indexPath.row] == .whyAdvance {
+            present(PlanAheadController().embedded(), animated: true)
             return
         }
         guard Section(rawValue: indexPath.section) == .reason,

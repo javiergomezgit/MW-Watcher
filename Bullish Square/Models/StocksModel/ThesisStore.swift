@@ -289,7 +289,12 @@ final class ThesisStore {
                 [
                     "goal": plan.goal.rawValue,
                     "targetMonth": plan.targetMonth.map { $0 as Any } ?? NSNull(),
-                    "monthsBefore": plan.monthsBefore
+                    "monthsBefore": plan.monthsBefore,
+                    //Always written, null when unused: the save merges, so a plan changed away
+                    //from "Short term" must clear its old levels (BS-334).
+                    "targetPrice": plan.targetPrice.map { $0 as Any } ?? NSNull(),
+                    "floorPrice": plan.floorPrice.map { $0 as Any } ?? NSNull(),
+                    "deadline": plan.deadline.map { $0 as Any } ?? NSNull()
                 ]
             } ?? NSNull()
         ]
@@ -319,8 +324,17 @@ final class ThesisStore {
         if let plan = data["exitPlan"] as? [String: Any],
            let goal = (plan["goal"] as? String).flatMap(ExitGoal.init(rawValue:)) {
             let targetMonth = (plan["targetMonth"] as? String).flatMap { ExitPlan.monthNumber($0) != nil ? $0 : nil }
-            thesis.exitPlan = ExitPlan(goal: goal, targetMonth: targetMonth,
-                                       monthsBefore: plan["monthsBefore"] as? Int ?? ExitPlan.defaultMonthsBefore)
+            var exitPlan = ExitPlan(goal: goal, targetMonth: targetMonth,
+                                    monthsBefore: plan["monthsBefore"] as? Int ?? ExitPlan.defaultMonthsBefore)
+            if goal == .shortTerm {
+                //The same rules as the server's parseExitPlan: positive prices, a whole day, at
+                //least one of the three.
+                exitPlan.targetPrice = ((plan["targetPrice"] as? NSNumber)?.doubleValue).flatMap { $0 > 0 ? $0 : nil }
+                exitPlan.floorPrice = ((plan["floorPrice"] as? NSNumber)?.doubleValue).flatMap { $0 > 0 ? $0 : nil }
+                exitPlan.deadline = (plan["deadline"] as? String).flatMap { ExitPlan.date(ofDay: $0) != nil && $0.count == 10 ? $0 : nil }
+            }
+            let shortTermEmpty = goal == .shortTerm && exitPlan.targetPrice == nil && exitPlan.floorPrice == nil && exitPlan.deadline == nil
+            thesis.exitPlan = shortTermEmpty ? nil : exitPlan
         }
         thesis.history = (data["checkIns"] as? [[String: Any]] ?? []).compactMap { entry in
             guard let date = entry["date"] as? String,

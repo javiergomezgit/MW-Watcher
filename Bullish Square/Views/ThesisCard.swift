@@ -156,6 +156,7 @@ final class ThesisCard: UIView {
             rowsStack.addArrangedSubview(row(symbol: plan.goal.symbolName, tint: .secondaryLabel,
                                              text: attributed("Exit plan: " + title, detail: detail,
                                                               detailColor: selling ? .label : .secondaryLabel)))
+            shortTermRows(plan, close: health?.close, priceText: priceText).forEach { rowsStack.addArrangedSubview($0) }
         }
 
         //Check-ins, newest first.
@@ -168,6 +169,48 @@ final class ThesisCard: UIView {
                                                  text: attributed(record.answer.shortTitle, detail: detail, detailColor: .secondaryLabel)))
             }
         }
+    }
+
+    ///The short-term plan's levels against the last close (BS-334): how far each one is, never
+    ///what to do about it.
+    private func shortTermRows(_ plan: ExitPlan, close: Double?, priceText: (Double) -> String) -> [UIView] {
+        guard plan.goal == .shortTerm else { return [] }
+        var rows: [UIView] = []
+        let attention = StockHealthFormat.color(for: .attention)
+        if let target = plan.targetPrice {
+            var detail = "Not checked until prices load"
+            var met = false
+            if let close, close > 0 {
+                met = close >= target
+                detail = met ? "Reached at the last close"
+                             : "\(StockHealthFormat.unsignedPercent(target / close - 1, digits: 0)) above the last close"
+            }
+            rows.append(row(symbol: "arrow.up.to.line", tint: met ? attention : .secondaryLabel,
+                            text: attributed("Target \(priceText(target))", detail: detail, detailColor: met ? attention : .secondaryLabel)))
+        }
+        if let floor = plan.floorPrice {
+            var detail = "Not checked until prices load"
+            var met = false
+            if let close, close > 0 {
+                met = close <= floor
+                detail = met ? "Reached at the last close"
+                             : "\(StockHealthFormat.unsignedPercent(1 - floor / close, digits: 0)) below the last close"
+            }
+            rows.append(row(symbol: "arrow.down.to.line", tint: met ? attention : .secondaryLabel,
+                            text: attributed("Floor \(priceText(floor))", detail: detail, detailColor: met ? attention : .secondaryLabel)))
+        }
+        if let deadlineText = plan.deadlineText, let days = plan.daysToDeadline() {
+            let detail: String
+            switch days {
+            case ..<0: detail = "Passed"
+            case 0: detail = "Today"
+            case 1: detail = "Tomorrow"
+            default: detail = "In \(days) days"
+            }
+            rows.append(row(symbol: "calendar", tint: days <= 0 ? attention : .secondaryLabel,
+                            text: attributed("Deadline \(deadlineText)", detail: detail, detailColor: days <= 0 ? attention : .secondaryLabel)))
+        }
+        return rows
     }
 
     private static func symbol(for answer: CheckInAnswer) -> String {

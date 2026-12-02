@@ -109,12 +109,14 @@ struct Thesis: Equatable {
 
 ///What the money is for. "Other, no date" keeps a goal without reminders. "Long term" (BS-333)
 ///is for a stock held with no date and no need to sell: no selling window, a yearly review.
+///"Short term" (BS-334) is the person's own target price, floor price and deadline.
 enum ExitGoal: String, CaseIterable {
-    case longTerm, retirement, house, education, other
+    case longTerm, shortTerm, retirement, house, education, other
 
     var title: String {
         switch self {
         case .longTerm: return "Long term"
+        case .shortTerm: return "Short term"
         case .retirement: return "Retirement"
         case .house: return "House"
         case .education: return "Education"
@@ -125,6 +127,7 @@ enum ExitGoal: String, CaseIterable {
     var symbolName: String {
         switch self {
         case .longTerm: return "infinity"
+        case .shortTerm: return "timer"
         case .retirement: return "sun.horizon"
         case .house: return "house"
         case .education: return "graduationcap"
@@ -137,16 +140,23 @@ enum ExitGoal: String, CaseIterable {
 ///amounts: the app doesn't know what the person holds. The server sends the reminders.
 struct ExitPlan: Equatable {
     var goal: ExitGoal
-    ///"2028-06"; nil for "Other, no date" and "Long term".
+    ///"2028-06"; nil for "Other, no date", "Long term" and "Short term".
     var targetMonth: String?
     ///12 by default: the SPY research's 12 monthly pieces.
     var monthsBefore: Int
+    ///"Short term" only, all the person's own numbers, at least one set: a close at or above
+    ///the target, at or below the floor, or the deadline day ("yyyy-MM-dd", New York) with
+    ///neither. The app never suggests them.
+    var targetPrice: Double? = nil
+    var floorPrice: Double? = nil
+    var deadline: String? = nil
 
     static let defaultMonthsBefore = 12
     static let monthsBeforeChoices = [6, 12, 18, 24]
 
     enum Phase: Equatable {
         case longTerm
+        case shortTerm
         case noDate
         case before(monthsToStart: Int, monthsToGoal: Int)
         case selling(month: Int, of: Int)
@@ -156,6 +166,7 @@ struct ExitPlan: Equatable {
     ///The same months as the server's `exitPhase`, counted from this calendar month.
     func phase(on date: Date = Date()) -> Phase {
         if goal == .longTerm { return .longTerm }
+        if goal == .shortTerm { return .shortTerm }
         guard let targetMonth, let target = Self.monthNumber(targetMonth) else { return .noDate }
         let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: date)
         let now = (parts.year ?? 0) * 12 + (parts.month ?? 1) - 1
@@ -180,6 +191,8 @@ struct ExitPlan: Equatable {
         switch phase() {
         case .longTerm:
             return "No date to sell · a yearly review of your reason"
+        case .shortTerm:
+            return "Your own target, floor and deadline"
         case .noDate:
             return "No date, so no reminders"
         case .before(_, let toGoal):
@@ -195,6 +208,26 @@ struct ExitPlan: Equatable {
         let parts = month.split(separator: "-")
         guard parts.count == 2, let year = Int(parts[0]), let number = Int(parts[1]), (1...12).contains(number) else { return nil }
         return year * 12 + number - 1
+    }
+
+    ///"15 Mar 2027" for the deadline.
+    var deadlineText: String? {
+        deadline.map(StockHealthFormat.day)
+    }
+
+    ///Whole days from today (New York) to the deadline; negative once it has passed.
+    func daysToDeadline(from date: Date = Date()) -> Int? {
+        guard let deadline, let end = Self.date(ofDay: deadline), let today = Self.date(ofDay: Self.day(of: date)) else { return nil }
+        return Calendar(identifier: .gregorian).dateComponents([.day], from: today, to: end).day
+    }
+
+    ///Noon UTC on a "yyyy-MM-dd" day, for the date picker and day counts.
+    static func date(ofDay day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12))
     }
 
     ///"2028-06" for the month a date falls in.
@@ -232,8 +265,18 @@ struct ExitPlan: Equatable {
 struct CheckIn: Equatable {
 
     ///`yearlyReview` is the long-term plan's once-a-year question (BS-333), not a price condition.
+    ///`targetReached`, `floorReached` and `deadline` are the short-term plan's levels (BS-334).
     enum Kind: String {
-        case trendBreak, belowStart, belowHigh, yearlyReview
+        case trendBreak, belowStart, belowHigh, yearlyReview, targetReached, floorReached, deadline
+
+        ///From the person's exit plan, not a "look again if" condition: the question is about
+        ///the reason, not the business against the price.
+        var isPlan: Bool {
+            switch self {
+            case .yearlyReview, .targetReached, .floorReached, .deadline: return true
+            case .trendBreak, .belowStart, .belowHigh: return false
+            }
+        }
     }
 
     struct Condition: Equatable {
@@ -243,7 +286,8 @@ struct CheckIn: Equatable {
         ///The trend break's confirming close, or the close that met a price condition.
         let date: String
         let close: Double
-        ///The start close or the high since, for the price conditions.
+        ///The start close or the high since, for the price conditions; the person's own level
+        ///for a target or floor; nil for a deadline.
         let reference: StockHealth.PricePoint?
     }
 
